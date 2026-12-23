@@ -123,6 +123,8 @@ class RestampTest(unittest.TestCase):
     def test_off_by_default(self):
         report = hl.analyze(self.RECORDS, ["/a", "/b", "/c"])
         self.assertEqual(report["stages"][1]["count"], 0)
+        # Timing from the new stamp would read far too low.
+        self.assertEqual(report["end_to_end"]["count"], 0)
         self.assertFalse(report["end_to_end"]["estimated"])
 
     def test_output_without_an_input_is_not_timed_end_to_end(self):

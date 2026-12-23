@@ -71,7 +71,7 @@ Adds the change in p50 and p95 for every stage and names the one that got slower
 
 ## Limits
 
-- Matching needs each node to copy the input header stamp to its output. A node that writes a new stamp breaks the match, and the report warns you. `--estimate-restamped` (with `--chain`) then pairs each output with the latest earlier input and marks the hop as estimated. It is too optimistic when the node holds more than one message.
+- Matching needs each node to copy the input header stamp to its output. A node that writes a new stamp breaks the match: the report warns you and leaves end to end empty. `--estimate-restamped` (with `--chain`) then pairs each output with the latest earlier input and marks the hop as estimated. It is too optimistic when the node holds more than one message.
 - Every topic needs a `std_msgs/Header`.
 - Times are measured at the recorder, so its own load is included. It subscribes best effort, and can miss large messages on a busy machine.
 - The stamping machine and the recording machine need synchronised clocks.

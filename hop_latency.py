@@ -159,8 +159,11 @@ def analyze(records, chain, estimate=False):
         stage["estimated"] = estimated[index]
         stages.append(stage)
 
-    end_to_end = [recv - origin[s] for s, recv in seen[chain[-1]].items()
-                  if origin.get(s) is not None]
+    # After a hop where no stamp matches, the first stamp of a message is unknown.
+    broken = any(seen[a] and seen[b] and not hop
+                 for a, b, hop in zip(chain, chain[1:], samples[1:]))
+    end_to_end = [] if broken else [
+        recv - origin[s] for s, recv in seen[chain[-1]].items() if origin.get(s) is not None]
     measured = [s for s in stages if s["count"]]
     slowest = max(measured, key=lambda s: s["p50_ms"])["name"] if measured else None
 
@@ -362,7 +365,7 @@ def main(argv=None):
     for failure in failures:
         print(failure, file=sys.stderr)
     if not report["end_to_end"]["count"]:
-        print("error: no messages reached the last topic", file=sys.stderr)
+        print("error: end to end could not be measured", file=sys.stderr)
         return 1
     return 1 if failures else 0
 
