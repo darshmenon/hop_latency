@@ -25,6 +25,8 @@ slowest stage (median): /scan_filtered -> /local_costmap/costmap
 slow tail (6 worst messages): /local_costmap/costmap -> /cmd_vel_stamped adds 65.67 ms over its median, 99% of the extra delay
 ```
 
+Leave `--chain` out and it is guessed: topics that share header stamps, ordered by how late they arrive. The guess is printed. Two parallel branches look like a sequence to it, so give `--chain` when your pipeline forks.
+
 The last two lines answer different questions. The costmap stage costs the most on a typical message, but the rare spikes come from the stage after it.
 
 ## Record your own robot
@@ -36,7 +38,7 @@ python3 recorder.py /scan /scan_filtered -o run.jsonl -d 30
 python3 hop_latency.py run.jsonl --chain /scan /scan_filtered
 ```
 
-Add `--sim-time` if your stamps come from `/clock`. Add `--json` to the report for machine-readable output.
+Add `--sim-time` if your stamps come from `/clock`. Sim time only moves in `/clock` steps, so delays shorter than one step read as 0. Messages that arrive before the first `/clock` are skipped. Add `--json` to the report for machine-readable output.
 
 A recording is one JSON object per line, so you can also produce it from your own logs:
 

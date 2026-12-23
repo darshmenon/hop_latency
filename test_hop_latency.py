@@ -85,6 +85,27 @@ class AnalyzeTest(unittest.TestCase):
             hl.load(["", '{"topic": "/a"}'])
 
 
+class GuessChainTest(unittest.TestCase):
+    def test_orders_by_arrival_not_by_name(self):
+        records = [("/z", s, s + 1 * MS) for s in (10 * MS, 20 * MS)]
+        records += [("/m", s, s + 5 * MS) for s in (10 * MS, 20 * MS)]
+        records += [("/a", s, s + 9 * MS) for s in (10 * MS,)]
+        records += [("/other", 77 * MS, 78 * MS), ("/unstamped", 0, 5)]
+        chain, left_out = hl.guess_chain(records)
+        self.assertEqual(chain, ["/z", "/m", "/a"])
+        self.assertEqual(left_out, ["/other", "/unstamped"])
+
+    def test_links_through_a_middle_topic(self):
+        records = [("/a", s, s + 1) for s in (1, 2)]
+        records += [("/b", s, s + 2) for s in (1, 2, 3, 4)]
+        records += [("/c", s, s + 3) for s in (3, 4)]
+        self.assertEqual(hl.guess_chain(records)[0], ["/a", "/b", "/c"])
+
+    def test_nothing_shared(self):
+        with self.assertRaises(ValueError):
+            hl.guess_chain([("/a", 1, 2), ("/b", 3, 4)])
+
+
 class CommandLineTest(unittest.TestCase):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -98,6 +119,12 @@ class CommandLineTest(unittest.TestCase):
         report = json.loads(out)
         self.assertEqual(report["slowest"], "/scan_filtered -> /local_costmap/costmap")
         self.assertEqual(report["tail"]["name"], "/local_costmap/costmap -> /cmd_vel_stamped")
+
+    def test_guesses_the_sample_chain(self):
+        code, out, err = self.run_cli(SAMPLE, "--json")
+        self.assertEqual(code, 0)
+        self.assertIn("guessed chain: " + " ".join(CHAIN), err)
+        self.assertEqual(out, self.run_cli(SAMPLE, "--chain", *CHAIN, "--json")[1])
 
     def test_missing_file(self):
         code, _, err = self.run_cli("nope.jsonl", "--chain", "/a")

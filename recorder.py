@@ -30,12 +30,17 @@ def main(argv=None):
     qos = QoSProfile(depth=100, reliability=ReliabilityPolicy.BEST_EFFORT)
     pending = set(args.topics)
     counts = dict.fromkeys(args.topics, 0)
+    no_clock = 0
 
     with open(args.output, "w", encoding="utf-8") as out:
         def on_message(topic, message):
+            nonlocal no_clock
             recv_ns = node.get_clock().now().nanoseconds
             header = getattr(message, "header", None)
             if header is None:
+                return
+            if recv_ns == 0:  # use_sim_time, and no /clock received yet
+                no_clock += 1
                 return
             stamp_ns = header.stamp.sec * 1_000_000_000 + header.stamp.nanosec
             out.write(json.dumps(
@@ -61,6 +66,9 @@ def main(argv=None):
     for topic, count in counts.items():
         note = "  (topic never appeared)" if topic in pending else ""
         print(f"{topic}: {count} messages{note}", file=sys.stderr)
+    if no_clock:
+        print(f"skipped {no_clock} messages that arrived before /clock"
+              " (is something publishing it?)", file=sys.stderr)
     node.destroy_node()
     rclpy.try_shutdown()
     return 0 if all(counts.values()) else 1

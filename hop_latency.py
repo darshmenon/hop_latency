@@ -49,6 +49,35 @@ def summarize(values_ns):
     }
 
 
+def guess_chain(records):
+    """Order the topics that share header stamps by how late they arrive.
+
+    Returns (chain, left_out). Topics are linked when they share at least half
+    of the stamps of the smaller one. The largest linked group is the chain.
+    Parallel branches cannot be told from a sequence, so check the result.
+    """
+    seen = {}
+    for topic, stamp, recv in records:
+        if stamp:
+            stamps = seen.setdefault(topic, {})
+            stamps[stamp] = min(stamps.get(stamp, recv), recv)
+
+    groups = []
+    for topic in sorted(seen):
+        linked = [g for g in groups if any(
+            2 * len(seen[topic].keys() & seen[other].keys())
+            >= min(len(seen[topic]), len(seen[other])) for other in g)]
+        groups = [g for g in groups if g not in linked]
+        groups.append([topic] + [t for g in linked for t in g])
+
+    best = max(groups, key=lambda g: (len(g), sum(len(seen[t]) for t in g)), default=[])
+    if len(best) < 2:
+        raise ValueError("no two topics share header stamps, so there is no chain to guess")
+    chain = sorted(best, key=lambda t: (
+        percentile([recv - stamp for stamp, recv in seen[t].items()], 50), t))
+    return chain, sorted({topic for topic, _, _ in records} - set(chain))
+
+
 def analyze(records, chain):
     """Latency report for the topics in `chain`, listed from first to last."""
     if not chain:
@@ -171,8 +200,8 @@ def format_report(report):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("recording", help="JSON Lines file, or - for stdin")
-    parser.add_argument("--chain", nargs="+", required=True, metavar="TOPIC",
-                        help="topics from first to last")
+    parser.add_argument("--chain", nargs="+", metavar="TOPIC",
+                        help="topics from first to last (default: guess from the recording)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
     args = parser.parse_args(argv)
 
@@ -182,7 +211,13 @@ def main(argv=None):
         else:
             with open(args.recording, encoding="utf-8") as handle:
                 records = load(handle)
-        report = analyze(records, args.chain)
+        chain = args.chain
+        if not chain:
+            chain, left_out = guess_chain(records)
+            print(f"guessed chain: {' '.join(chain)}", file=sys.stderr)
+            if left_out:
+                print(f"left out: {' '.join(left_out)}", file=sys.stderr)
+        report = analyze(records, chain)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
