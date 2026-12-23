@@ -46,6 +46,23 @@ A recording is one JSON object per line, so you can also produce it from your ow
 {"topic": "/scan", "stamp_ns": 1000000000, "recv_ns": 1002900000}
 ```
 
+## Check a budget
+
+```bash
+python3 hop_latency.py run.jsonl --chain /scan /scan_filtered \
+  --max-p95 50 --max-p95 /scan_filtered=10
+```
+
+A bare number limits end to end, `TOPIC=MS` limits the stage that ends at that topic. The exit code is 1 when a p95 is over its limit or cannot be measured, so it can gate CI.
+
+## Compare two runs
+
+```bash
+python3 hop_latency.py after.jsonl --baseline before.jsonl --chain /scan /scan_filtered
+```
+
+Adds the change in p50 and p95 for every stage and names the one that got slower most.
+
 ## What the numbers mean
 
 - A hop is the time between the recorder receiving a stamp on one topic and receiving the same stamp on the next. It includes the node's processing, its queueing and the transport.
@@ -54,7 +71,7 @@ A recording is one JSON object per line, so you can also produce it from your ow
 
 ## Limits
 
-- Every node in the chain must copy the input header stamp to its output. A node that writes a new stamp breaks the match, and the report warns you.
+- Matching needs each node to copy the input header stamp to its output. A node that writes a new stamp breaks the match, and the report warns you. `--estimate-restamped` (with `--chain`) then pairs each output with the latest earlier input and marks the hop as estimated. It is too optimistic when the node holds more than one message.
 - Every topic needs a `std_msgs/Header`.
 - Times are measured at the recorder, so its own load is included. It subscribes best effort, and can miss large messages on a busy machine.
 - The stamping machine and the recording machine need synchronised clocks.

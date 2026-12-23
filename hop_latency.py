@@ -78,8 +78,30 @@ def guess_chain(records):
     return chain, sorted({topic for topic, _, _ in records} - set(chain))
 
 
-def analyze(records, chain):
-    """Latency report for the topics in `chain`, listed from first to last."""
+def pair_by_arrival(inputs, outputs):
+    """Guess which input each output came from, for a node that restamps.
+
+    Both map stamp to arrival time. Each output takes the latest input that
+    arrived before it, and each input is used once. Returns {output: input}.
+    A node that holds more than one message looks faster than it is.
+    """
+    ordered = sorted(inputs, key=lambda s: (inputs[s], s))
+    link, newest, used = {}, -1, set()
+    for out in sorted(outputs, key=lambda s: (outputs[s], s)):
+        while newest + 1 < len(ordered) and inputs[ordered[newest + 1]] <= outputs[out]:
+            newest += 1
+        if newest >= 0 and ordered[newest] not in used:
+            link[out] = ordered[newest]
+            used.add(ordered[newest])
+    return link
+
+
+def analyze(records, chain, estimate=False):
+    """Latency report for the topics in `chain`, listed from first to last.
+
+    With `estimate`, a hop with no shared stamp at all is paired by arrival
+    time and marked as estimated.
+    """
     if not chain:
         raise ValueError("the chain needs at least one topic")
     if len(set(chain)) != len(chain):
@@ -102,25 +124,49 @@ def analyze(records, chain):
     names = [f"{SOURCE} -> {chain[0]}"]
     names += [f"{a} -> {b}" for a, b in zip(chain, chain[1:])]
     samples = [{stamp: recv - stamp for stamp, recv in seen[chain[0]].items()}]
+    estimated = [False]
+    lost = [0]
+    # For each stamp on the current topic, the stamp the message started with.
+    origin = {stamp: stamp for stamp in seen[chain[0]]}
     for a, b in zip(chain, chain[1:]):
-        samples.append({s: seen[b][s] - seen[a][s] for s in seen[b] if s in seen[a]})
+        link = {s: s for s in seen[b] if s in seen[a]}
+        guessed = bool(estimate and not link and seen[a] and seen[b])
+        if guessed:
+            link = pair_by_arrival(seen[a], seen[b])
+        estimated.append(guessed)
+        lost.append(len(seen[a].keys() - set(link.values())))
+
+        following = {}
+        for s in seen[b]:
+            if s in link:
+                following[s] = origin.get(link[s])
+            elif not any(estimated):
+                following[s] = s
+        origin = following
+
+        hop = {}
+        for out, came_from in link.items():
+            key = origin[out] if origin[out] is not None else ("orphan", out)
+            hop[key] = seen[b][out] - seen[a][came_from]
+        samples.append(hop)
 
     stages = []
     for index, (name, hop) in enumerate(zip(names, samples)):
         stage = {"name": name, **summarize(list(hop.values()))}
         stage["negative"] = sum(1 for v in hop.values() if v < 0)
         # Messages that entered this hop and never came out of it.
-        stage["lost"] = 0 if index == 0 else len(
-            seen[chain[index - 1]].keys() - seen[chain[index]].keys())
+        stage["lost"] = lost[index]
+        stage["estimated"] = estimated[index]
         stages.append(stage)
 
-    end_to_end = {s: recv - s for s, recv in seen[chain[-1]].items()}
+    end_to_end = [recv - origin[s] for s, recv in seen[chain[-1]].items()
+                  if origin.get(s) is not None]
     measured = [s for s in stages if s["count"]]
     slowest = max(measured, key=lambda s: s["p50_ms"])["name"] if measured else None
 
     return {
         "stages": stages,
-        "end_to_end": summarize(list(end_to_end.values())),
+        "end_to_end": {**summarize(end_to_end), "estimated": any(estimated)},
         "slowest": slowest,
         "tail": tail_blame(names, samples),
         "unstamped": unstamped,
@@ -160,8 +206,71 @@ def tail_blame(names, samples, fraction=0.05):
     }
 
 
+def compare(report, baseline):
+    """Change from `baseline` to `report` for every stage and end to end."""
+    rows = []
+    pairs = list(zip(report["stages"], baseline["stages"]))
+    pairs.append(({"name": "end to end", **report["end_to_end"]}, baseline["end_to_end"]))
+    for new, old in pairs:
+        row = {"name": new["name"]}
+        for key in ("p50_ms", "p95_ms"):
+            both = key in new and key in old
+            row[key] = {"before": old.get(key), "after": new.get(key),
+                        "change": new[key] - old[key] if both else None}
+        rows.append(row)
+    grown = [r for r in rows[:-1] if (r["p50_ms"]["change"] or 0) > 0]
+    worst = max(grown, key=lambda r: r["p50_ms"]["change"])["name"] if grown else None
+    return {"stages": rows, "slower": worst}
+
+
+def format_comparison(comparison):
+    def cell(value, sign=""):
+        return f"{'-':>8}" if value is None else f"{value:{sign}8.2f}"
+
+    width = max(len(r["name"]) for r in comparison["stages"])
+    out = [f"{'against baseline':<{width}}  {'p50 was':>8}  {'now':>8}  {'change':>8}  "
+           f"{'p95 was':>8}  {'now':>8}  {'change':>8}"]
+    for r in comparison["stages"]:
+        cells = []
+        for key in ("p50_ms", "p95_ms"):
+            v = r[key]
+            cells += [cell(v["before"]), cell(v["after"]), cell(v["change"], "+")]
+        out.append(f"{r['name']:<{width}}  " + "  ".join(cells))
+    out.append(f"got slower most (median): {comparison['slower'] or 'no stage'}")
+    return "\n".join(out)
+
+
+def parse_budget(text, chain):
+    """`MS` limits end to end, `TOPIC=MS` the stage that ends at TOPIC."""
+    topic, _, limit = text.rpartition("=")
+    try:
+        value = float(limit)
+    except ValueError:
+        raise ValueError(f"budget {text!r}: {limit!r} is not a number") from None
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"budget {text!r}: need a number of 0 or more")
+    if topic and topic not in chain:
+        raise ValueError(f"budget {text!r}: {topic} is not in the chain")
+    return (chain.index(topic) if topic else None), value
+
+
+def check_budgets(report, budgets):
+    """One message for every budget that is exceeded or cannot be checked."""
+    failures = []
+    for index, limit in budgets:
+        stage = report["end_to_end"] if index is None else report["stages"][index]
+        name = "end to end" if index is None else stage["name"]
+        if not stage["count"]:
+            failures.append(f"over budget: {name} has no measurements")
+        elif stage["p95_ms"] > limit:
+            failures.append(f"over budget: {name} p95 {stage['p95_ms']:.2f} ms > {limit:g} ms")
+    return failures
+
+
 def format_report(report):
-    rows = report["stages"] + [{"name": "end to end", "lost": "", **report["end_to_end"]}]
+    total = {"name": "end to end", "lost": "", **report["end_to_end"]}
+    rows = [{**r, "name": r["name"] + (" (estimated)" if r["estimated"] else "")}
+            for r in report["stages"] + [total]]
     width = max(len(r["name"]) for r in rows)
     out = [f"{'stage':<{width}}  {'count':>6}  {'p50 ms':>8}  {'p95 ms':>8}  "
            f"{'max ms':>8}  {'lost':>5}"]
@@ -173,6 +282,9 @@ def format_report(report):
         out.append(f"{r['name']:<{width}}  {r['count']:>6}  {numbers}  {r['lost']:>5}")
 
     out.append("")
+    if report["end_to_end"]["estimated"]:
+        out.append("estimated: paired by arrival time, not by stamp. A node holding more than"
+                   " one message looks faster than it is.")
     out.append(f"slowest stage (median): {report['slowest'] or 'nothing measured'}")
     tail = report["tail"]
     if tail:
@@ -203,30 +315,56 @@ def main(argv=None):
     parser.add_argument("--chain", nargs="+", metavar="TOPIC",
                         help="topics from first to last (default: guess from the recording)")
     parser.add_argument("--json", action="store_true", help="print the report as JSON")
+    parser.add_argument("--estimate-restamped", action="store_true",
+                        help="pair by arrival time where a node writes a new stamp (needs --chain)")
+    parser.add_argument("--baseline", metavar="FILE",
+                        help="earlier recording to compare against")
+    parser.add_argument("--max-p95", action="append", default=[], metavar="[TOPIC=]MS",
+                        help="fail if p95 is above MS: end to end, or the stage ending at TOPIC;"
+                             " repeatable")
     args = parser.parse_args(argv)
 
+    def read(path):
+        if path == "-":
+            return load(sys.stdin)
+        with open(path, encoding="utf-8") as handle:
+            return load(handle)
+
     try:
-        if args.recording == "-":
-            records = load(sys.stdin)
-        else:
-            with open(args.recording, encoding="utf-8") as handle:
-                records = load(handle)
+        if args.estimate_restamped and not args.chain:
+            raise ValueError("--estimate-restamped needs --chain")
+        records = read(args.recording)
         chain = args.chain
         if not chain:
             chain, left_out = guess_chain(records)
             print(f"guessed chain: {' '.join(chain)}", file=sys.stderr)
             if left_out:
                 print(f"left out: {' '.join(left_out)}", file=sys.stderr)
-        report = analyze(records, chain)
+        budgets = [parse_budget(text, chain) for text in args.max_p95]
+        report = analyze(records, chain, args.estimate_restamped)
+        comparison = None
+        if args.baseline:
+            before = analyze(read(args.baseline), chain, args.estimate_restamped)
+            comparison = compare(report, before)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
 
-    print(json.dumps(report, indent=2) if args.json else format_report(report))
+    if args.json:
+        extra = {"comparison": comparison} if comparison else {}
+        print(json.dumps({**report, **extra}, indent=2))
+    else:
+        print(format_report(report))
+        if comparison:
+            print("\n" + format_comparison(comparison))
+
+    failures = check_budgets(report, budgets)
+    for failure in failures:
+        print(failure, file=sys.stderr)
     if not report["end_to_end"]["count"]:
         print("error: no messages reached the last topic", file=sys.stderr)
         return 1
-    return 0
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
