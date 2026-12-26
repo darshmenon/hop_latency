@@ -4,6 +4,13 @@ Find the slow stage in a ROS 2 pipeline. `hop_latency` follows each message thro
 
 No changes to your nodes and no special tracing build.
 
+## Install
+
+```bash
+pip install git+https://github.com/darshmenon/hop_latency
+hop_latency --help
+```
+
 ## Try it
 
 The sample is synthetic data, so this needs only Python 3, not ROS:
