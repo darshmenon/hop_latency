@@ -4,7 +4,7 @@
 Works on a JSON Lines recording, one message per line:
     {"topic": "/scan", "stamp_ns": 1000, "recv_ns": 1500}
 Messages are followed along the chain by their header stamp.
-This file needs only the standard library. Recording is in recorder.py.
+This file needs only the standard library. Recording is in hop_latency_record.py.
 """
 import argparse
 import json

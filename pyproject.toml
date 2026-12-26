@@ -18,6 +18,7 @@ Issues = "https://github.com/darshmenon/hop_latency/issues"
 
 [project.scripts]
 hop_latency = "hop_latency:main"
+hop_latency_record = "hop_latency_record:main"
 
 [tool.setuptools]
-py-modules = ["hop_latency"]
+py-modules = ["hop_latency", "hop_latency_record"]

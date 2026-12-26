@@ -7,19 +7,25 @@ import time
 
 
 def main(argv=None):
-    import rclpy
-    from rclpy.executors import ExternalShutdownException
-    from rclpy.parameter import Parameter
-    from rclpy.qos import QoSProfile, ReliabilityPolicy
-    from rclpy.utilities import remove_ros_args
-    from rosidl_runtime_py.utilities import get_message
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("topics", nargs="+", help="topics with a std_msgs/Header")
     parser.add_argument("-o", "--output", required=True, help="JSON Lines file to write")
     parser.add_argument("-d", "--duration", type=float, default=10.0, help="seconds")
     parser.add_argument("--sim-time", action="store_true", help="use /clock")
     argv = sys.argv[1:] if argv is None else argv
+    if "-h" in argv or "--help" in argv:   # works without ROS
+        parser.parse_args(argv)
+    try:
+        import rclpy
+        from rclpy.executors import ExternalShutdownException
+        from rclpy.parameter import Parameter
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
+        from rclpy.utilities import remove_ros_args
+        from rosidl_runtime_py.utilities import get_message
+    except ImportError as exc:
+        print(f"error: {exc}. Source your ROS 2 setup first.", file=sys.stderr)
+        return 2
+
     args = parser.parse_args(remove_ros_args(["recorder", *argv])[1:])
 
     rclpy.init(args=argv)
